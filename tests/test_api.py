@@ -459,7 +459,6 @@ class TestCleanup:
         workspace = paths.job_work_dir(job.id)
         (workspace / "captions").mkdir(parents=True)
         (workspace / "captions" / "temp.ass").write_text("temp", encoding="utf-8")
-        os.chmod(workspace / "captions", stat.S_IREAD)
         (workspace / "audio.wav").write_bytes(b"temporary")
         (workspace / "transcript.json").write_text("{}", encoding="utf-8")
         return job, source, managed, original, output, workspace, clip
@@ -468,8 +467,15 @@ class TestCleanup:
         self, client: TestClient, finished
     ):
         job, _, managed, original, output, workspace, _ = finished
+        nested = workspace / "captions" / "nested"
+        nested.mkdir()
+        (nested / "temp.ass").write_text("nested", encoding="utf-8")
+        os.chmod(nested, stat.S_IREAD)
+        os.chmod(workspace / "captions", stat.S_IREAD)
         response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
         assert response.status_code == 200
+        assert response.json()["removed_bytes"] == len(b"temporarytempnested")
+        assert response.json()["skipped"] == []
         assert not (workspace / "audio.wav").exists()
         assert not (workspace / "captions").exists()
         assert (workspace / "transcript.json").exists()
@@ -506,10 +512,31 @@ class TestCleanup:
         nested_export = workspace / "captions" / "saved.mp4"
         nested_export.write_bytes(b"protected")
         store.create_export(Export(id=new_id(), clip_id=clip.id, path=str(nested_export)))
+        os.chmod(workspace / "captions", stat.S_IREAD)
         response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+        permissions = stat.S_IMODE((workspace / "captions").stat().st_mode)
+        os.chmod(workspace / "captions", stat.S_IRWXU)
         assert response.json()["skipped"]
+        if os.name != "nt":
+            assert permissions == stat.S_IREAD
         assert nested_export.read_bytes() == b"protected"
         assert managed.exists() and output.exists()
+
+    def test_inaccessible_scratch_directory_is_skipped(
+        self, client: TestClient, finished, monkeypatch
+    ):
+        job, _, _, _, _, workspace, _ = finished
+        scandir = os.scandir
+
+        def inaccessible(path):
+            if Path(path) == workspace / "captions":
+                raise PermissionError("cannot scan captions")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", inaccessible)
+        response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+        assert "cannot scan captions" in response.json()["skipped"][0]
+        assert (workspace / "captions" / "temp.ass").exists()
 
     def test_cannot_clean_unfinished_job(self, client: TestClient, finished):
         job, _, managed, _, _, workspace, _ = finished

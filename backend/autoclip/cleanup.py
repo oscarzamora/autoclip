@@ -24,18 +24,31 @@ def _protected(target: Path, protected: list[Path]) -> bool:
     return any(path == resolved or path.is_relative_to(resolved) for path in protected)
 
 
+def _writable_directory(path: Path) -> None:
+    mode = stat.S_IMODE(path.stat().st_mode)
+    if mode & stat.S_IRWXU != stat.S_IRWXU:
+        path.chmod(mode | stat.S_IRWXU)
+
+
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
 def _tree_size(path: Path) -> int:
     if _reparse(path):
         raise ValueError("A symbolic link or junction was found.")
     if path.is_file():
         return path.stat().st_size
+    _writable_directory(path)
     total = 0
-    for current, dirs, files in os.walk(path, followlinks=False):
+    for current, dirs, files in os.walk(path, followlinks=False, onerror=_raise_walk_error):
         for name in (*dirs, *files):
             entry = Path(current) / name
             if _reparse(entry):
                 raise ValueError("A symbolic link or junction was found.")
-            if entry.is_file():
+            if entry.is_dir():
+                _writable_directory(entry)
+            elif entry.is_file():
                 total += entry.stat().st_size
     return total
 
