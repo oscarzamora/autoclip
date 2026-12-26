@@ -29,12 +29,23 @@ def _tree_size(path: Path) -> int:
         raise ValueError("A symbolic link or junction was found.")
     if path.is_file():
         return path.stat().st_size
+
+    def prepare_directory(directory: Path) -> None:
+        if os.name != "nt" and not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
+            directory.chmod(stat.S_IMODE(directory.stat().st_mode) | stat.S_IRWXU)
+
+    def raise_walk_error(error: OSError) -> None:
+        raise error
+
+    prepare_directory(path)
     total = 0
-    for current, dirs, files in os.walk(path, followlinks=False):
+    for current, dirs, files in os.walk(path, followlinks=False, onerror=raise_walk_error):
         for name in (*dirs, *files):
             entry = Path(current) / name
             if _reparse(entry):
                 raise ValueError("A symbolic link or junction was found.")
+            if entry.is_dir():
+                prepare_directory(entry)
             if entry.is_file():
                 total += entry.stat().st_size
     return total

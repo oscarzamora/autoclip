@@ -481,22 +481,41 @@ class TestCleanup:
         assert client.get(f"/api/jobs/{job.id}/cleanup").json()["source_available"] is False
         assert client.post("/api/jobs", json={"source_id": job.source_id}).status_code == 409
 
-    @pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions required")
-    def test_cleanup_reports_unwritable_directory(self, client: TestClient, finished):
+    @pytest.mark.skipif(os.name == "nt", reason="Unix directory permissions are required")
+    def test_cleanup_removes_restricted_directories(self, client: TestClient, finished):
         job, _, _, _, _, workspace, _ = finished
         captions = workspace / "captions"
-        original_mode = captions.stat().st_mode
+        nested = captions / "nested"
+        nested.mkdir()
+        (nested / "temp.ass").write_text("nested", encoding="utf-8")
+        os.chmod(nested, stat.S_IREAD | stat.S_IEXEC)
+        os.chmod(captions, stat.S_IREAD)
         try:
-            captions.chmod(stat.S_IREAD | stat.S_IEXEC)
-            if os.access(captions, os.W_OK):
-                pytest.skip("Directory permissions are not enforced")
             response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
             assert response.status_code == 200
-            assert any(item.startswith("captions:") for item in response.json()["skipped"])
-            assert (captions / "temp.ass").exists()
-            assert not (workspace / "audio.wav").exists()
+            assert response.json()["skipped"] == []
+            assert response.json()["removed_bytes"] == len(b"temporary") + len(b"tempnested")
+            assert not captions.exists()
         finally:
-            captions.chmod(original_mode)
+            if captions.exists():
+                os.chmod(captions, stat.S_IRWXU)
+            if nested.exists():
+                os.chmod(nested, stat.S_IRWXU)
+
+    @pytest.mark.skipif(os.name == "nt", reason="Creating symlinks may require privileges")
+    def test_cleanup_rejects_symlink_in_restricted_directory(self, client: TestClient, finished):
+        job, _, _, original, _, workspace, _ = finished
+        captions = workspace / "captions"
+        (captions / "link").symlink_to(original)
+        os.chmod(captions, stat.S_IREAD)
+        try:
+            response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+            assert response.status_code == 200
+            assert any("symbolic link" in entry for entry in response.json()["skipped"])
+            assert original.read_bytes() == b"original"
+            assert captions.exists()
+        finally:
+            os.chmod(captions, stat.S_IRWXU)
 
     def test_shared_source_is_never_deleted(self, client: TestClient, finished):
         job, source, managed, _, output, _, _ = finished
