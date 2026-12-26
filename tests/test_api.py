@@ -459,7 +459,6 @@ class TestCleanup:
         workspace = paths.job_work_dir(job.id)
         (workspace / "captions").mkdir(parents=True)
         (workspace / "captions" / "temp.ass").write_text("temp", encoding="utf-8")
-        os.chmod(workspace / "captions", stat.S_IREAD)
         (workspace / "audio.wav").write_bytes(b"temporary")
         (workspace / "transcript.json").write_text("{}", encoding="utf-8")
         return job, source, managed, original, output, workspace, clip
@@ -481,6 +480,23 @@ class TestCleanup:
         assert original.read_bytes() == b"original"
         assert client.get(f"/api/jobs/{job.id}/cleanup").json()["source_available"] is False
         assert client.post("/api/jobs", json={"source_id": job.source_id}).status_code == 409
+
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX directory permissions required")
+    def test_cleanup_reports_unwritable_directory(self, client: TestClient, finished):
+        job, _, _, _, _, workspace, _ = finished
+        captions = workspace / "captions"
+        original_mode = captions.stat().st_mode
+        try:
+            captions.chmod(stat.S_IREAD | stat.S_IEXEC)
+            if os.access(captions, os.W_OK):
+                pytest.skip("Directory permissions are not enforced")
+            response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+            assert response.status_code == 200
+            assert any(item.startswith("captions:") for item in response.json()["skipped"])
+            assert (captions / "temp.ass").exists()
+            assert not (workspace / "audio.wav").exists()
+        finally:
+            captions.chmod(original_mode)
 
     def test_shared_source_is_never_deleted(self, client: TestClient, finished):
         job, source, managed, _, output, _, _ = finished
