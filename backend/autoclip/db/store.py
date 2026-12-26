@@ -12,6 +12,7 @@ from typing import Any
 
 from . import connection
 from .models import (
+    WAITING_HIGHLIGHTS_STAGE,
     Clip,
     ClipEdit,
     ClipStatus,
@@ -123,6 +124,26 @@ def list_jobs(limit: int = 50, status: JobStatus | None = None) -> list[Job]:
     return [Job.from_row(r) for r in rows]
 
 
+def source_has_other_jobs(source_id: str, job_id: str) -> bool:
+    with connection() as conn:
+        return (
+            conn.execute(
+                "SELECT 1 FROM jobs WHERE source_id = ? AND id != ? LIMIT 1", (source_id, job_id)
+            ).fetchone()
+            is not None
+        )
+
+
+def export_paths() -> list[str]:
+    with connection() as conn:
+        return [row["path"] for row in conn.execute("SELECT path FROM exports").fetchall()]
+
+
+def source_paths() -> list[str]:
+    with connection() as conn:
+        return [row["path"] for row in conn.execute("SELECT path FROM sources").fetchall()]
+
+
 class _Unset:
     """Sentinel distinguishing "leave this alone" from "set this to NULL".
 
@@ -183,9 +204,21 @@ def next_queued_job() -> Job | None:
     """Return the oldest queued job — the FIFO the worker pulls from."""
     with connection() as conn:
         row = conn.execute(
-            "SELECT * FROM jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 1"
+            "SELECT * FROM jobs WHERE status = 'queued' AND current_stage != ? "
+            "ORDER BY created_at ASC LIMIT 1",
+            (WAITING_HIGHLIGHTS_STAGE,),
         ).fetchone()
     return Job.from_row(row) if row else None
+
+
+def claim_queued_job(job_id: str) -> bool:
+    with connection() as conn:
+        result = conn.execute(
+            "UPDATE jobs SET status = 'running', updated_at = ? "
+            "WHERE id = ? AND status = 'queued' AND current_stage != ?",
+            (utcnow(), job_id, WAITING_HIGHLIGHTS_STAGE),
+        )
+        return result.rowcount == 1
 
 
 # --------------------------------------------------------------------------
@@ -240,34 +273,67 @@ def replace_clips(job_id: str, clips: list[Clip]) -> list[Clip]:
     run's candidates behind.
     """
     with connection() as conn:
-        conn.execute("DELETE FROM clips WHERE job_id = ?", (job_id,))
-        conn.executemany(
-            """
+        _replace_clips(conn, job_id, clips)
+    return clips
+
+
+def _replace_clips(conn, job_id: str, clips: list[Clip]) -> None:
+    conn.execute("DELETE FROM clips WHERE job_id = ?", (job_id,))
+    conn.executemany(
+        """
             INSERT INTO clips (id, job_id, rank, start_s, end_s, start_word, end_word,
                                title, hook, score, reason, status, user_trimmed, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            [
-                (
-                    c.id,
-                    c.job_id,
-                    c.rank,
-                    c.start_s,
-                    c.end_s,
-                    c.start_word,
-                    c.end_word,
-                    c.title,
-                    c.hook,
-                    c.score,
-                    c.reason,
-                    c.status,
-                    int(c.user_trimmed),
-                    c.created_at,
-                )
-                for c in clips
-            ],
+        [
+            (
+                c.id,
+                c.job_id,
+                c.rank,
+                c.start_s,
+                c.end_s,
+                c.start_word,
+                c.end_word,
+                c.title,
+                c.hook,
+                c.score,
+                c.reason,
+                c.status,
+                int(c.user_trimmed),
+                c.created_at,
+            )
+            for c in clips
+        ],
+    )
+
+
+def submit_manual_clips(
+    job_id: str, clips: list[Clip], payload: str, descriptions: dict[str, str]
+) -> bool:
+    """Atomically accept one manual submission and return the job to the queue."""
+    from .. import paths
+
+    with connection() as conn:
+        updated = conn.execute(
+            "UPDATE jobs SET status = 'queued', current_stage = 'highlights', "
+            "error = NULL, updated_at = ? WHERE id = ? AND status = 'queued' "
+            "AND current_stage = ?",
+            (utcnow(), job_id, WAITING_HIGHLIGHTS_STAGE),
         )
-    return clips
+        if updated.rowcount != 1:
+            return False
+        _replace_clips(conn, job_id, clips)
+        destination = paths.job_work_dir(job_id) / "manual-candidates.json"
+        temporary = destination.with_suffix(".json.tmp")
+        temporary.write_text(payload, encoding="utf-8")
+        temporary.replace(destination)
+        metadata = destination.with_name("manual-descriptions.json")
+        temporary_metadata = metadata.with_suffix(".json.tmp")
+        temporary_metadata.write_text(
+            json.dumps(descriptions, ensure_ascii=False), encoding="utf-8"
+        )
+        temporary_metadata.replace(metadata)
+    return True
 
 
 def get_clip(clip_id: str) -> Clip | None:

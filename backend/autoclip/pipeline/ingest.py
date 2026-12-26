@@ -90,7 +90,7 @@ def ingest_youtube(
 
     settings = settings or IngestSettings()
     source_id = new_id()
-    target_dir = paths.source_media_dir(source_id)
+    target_dir = paths.source_media_dir(source_id, settings.media_directory)
     target_dir.mkdir(parents=True, exist_ok=True)
 
     def hook(status: dict) -> None:
@@ -214,7 +214,13 @@ def _find_downloaded_file(directory: Path) -> Path | None:
 # --------------------------------------------------------------------------
 
 
-def ingest_file(path: Path, *, move: bool = False, title: str | None = None) -> Source:
+def ingest_file(
+    path: Path,
+    *,
+    move: bool = False,
+    title: str | None = None,
+    settings: IngestSettings | None = None,
+) -> Source:
     """Register a local file as a source, copying it into AutoClip's media store.
 
     Copying rather than referencing in place means a job stays reproducible even
@@ -237,8 +243,9 @@ def ingest_file(path: Path, *, move: bool = False, title: str | None = None) -> 
             hint=f"Accepted formats: {accepted}",
         )
 
+    settings = settings or IngestSettings()
     source_id = new_id()
-    target_dir = paths.source_media_dir(source_id)
+    target_dir = paths.source_media_dir(source_id, settings.media_directory)
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / f"source{suffix}"
 

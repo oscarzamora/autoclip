@@ -27,12 +27,20 @@ port, with a pipeline that turns long video into short clips.
                      └──────────────────────────────────────┘
 ```
 
+For manual selection, the pipeline pauses after transcription. The user
+downloads a transcript and prompt, uses an external tool such as Copilot
+Cowork, and submits JSON containing zero-based inclusive word indices. The
+backend validates the response, saves the accepted clips and resumes the job.
+While a job is waiting, the queue can process another. The handoff is not a
+Copilot API integration; other tools can be used if they follow the contract.
+Automatic selection instead calls the configured provider adapter.
+
 ## Why one process
 
 AutoClip is a local tool used by one person at a time. A queue broker, a worker
 fleet, and a separate frontend server would each add an install step and a
-failure mode in exchange for concurrency nobody needs. The whole thing is
-`pip install autoclip && autoclip serve`.
+failure mode in exchange for concurrency nobody needs. A source checkout builds
+the frontend and installs the Python package before running `autoclip serve`.
 
 The same reasoning drives the FIFO queue: transcription, face detection, and
 encoding each want the entire GPU. Running two jobs at once on a 6 GB card makes
@@ -48,6 +56,8 @@ backend/autoclip/
 ├── config.py         settings + OS-keyring secrets
 ├── system.py         environment probing (ffmpeg, GPU, deps)
 ├── models.py         ML model bundle download and cache
+├── cleanup.py        controlled cleanup of disposable job artifacts
+├── manual_clips.py   manual response validation and helper workflow
 ├── api/              REST routers and wire schemas
 ├── db/               SQLite schema, migrations, row models, CRUD
 ├── jobs/             queue and SSE broker
@@ -75,15 +85,37 @@ backend/autoclip/
 Highlight detection returns `start_word_index` / `end_word_index`. Timing is
 then looked up from measured word timestamps.
 
-Language models are unreliable at arithmetic and completely reliable at copying
-a number they can see. Asking for seconds produces clips that start in the wrong
-place; asking for an index the model is reading off the page does not.
+Language models can make mistakes with both timestamps and indices. The backend
+validates index ranges and looks up timing in the transcript, but users must
+still review the selected content.
 
 ### Stages are resumable because artifacts are files
 
-Every stage writes its output to `work/{job_id}/`. A retry checks what exists and
-starts at the first missing artifact. When transcription took eleven minutes and
-the LLM call then hit a rate limit, that difference matters.
+Retries reuse available audio, transcript, selected clips and crop paths for
+the same job. Missing artifacts are regenerated as needed. Successful cleanup
+can remove audio, silence maps, temporary captions and thumbnails while keeping
+transcripts and crop paths. New jobs have separate workspaces.
+
+## Data and resumption
+
+The default data root is `~/.autoclip`; `AUTOCLIP_HOME` overrides it, and a
+local `location.json` marker can point to a relocated root when the environment
+variable is unset. The legacy `~/.clipforge` directory may be adopted.
+
+```
+<data-root>/
+  autoclip.db       jobs, clips, edits, exports and paths
+  config.json       settings; may contain fallback secrets if no keyring exists
+  media/            default managed source copies
+  work/<job-id>/    transcripts, crop paths and other job artifacts
+  exports/          default rendered clips and optional SRT files
+  models/           AutoClip-managed model assets
+```
+
+Download and export folders may be configured separately. The database stores
+paths, so moving data requires accounting for those references; copying only the
+MP4s does not restore editable jobs. The optional SRT is a separate subtitle
+file: some players can overlay it on already burned-in captions.
 
 ### Crop paths never interpolate across a cut
 
@@ -127,9 +159,8 @@ tried.
 
 ### Compute type follows the hardware
 
-Pre-Volta CUDA devices have no fp16 tensor cores, so `float16` inference is no
-faster than `int8_float16` and often slower. `system.py` picks by compute
-capability rather than assuming "GPU means float16".
+`system.py` queries CTranslate2 for the compute types supported by the selected
+device rather than assuming that every GPU supports the same precision.
 
 ## Data model
 
@@ -148,7 +179,7 @@ silently diverges their schema from a fresh install's.
 
 ## Provider abstraction
 
-`providers/base.py` defines one Protocol. Four adapters implement it; the
+`providers/base.py` defines an abstract base class. Four adapters implement it; the
 OpenAI-compatible one is the widest, because a configurable `base_url` also
 covers OpenRouter, Groq, DeepSeek, Together, and any local server.
 

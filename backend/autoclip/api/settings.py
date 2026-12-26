@@ -79,6 +79,10 @@ async def put_settings(payload: SettingsIn) -> SettingsOut:
             status_code=400, detail="Minimum clip length must be below the maximum."
         )
 
+    try:
+        config.Settings.model_validate(settings.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid storage settings: {exc}") from exc
     config.save(settings)
     return _settings_out(settings)
 

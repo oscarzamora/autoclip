@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shutil
 import tempfile
 from pathlib import Path
 
@@ -90,7 +89,11 @@ async def upload_source(file: UploadFile = File(...)) -> SourceOut:
 
     try:
         source = await asyncio.to_thread(
-            ingest.ingest_file, staging_path, move=True, title=filename.stem
+            ingest.ingest_file,
+            staging_path,
+            move=True,
+            title=filename.stem,
+            settings=load_settings().ingest,
         )
     except ingest.IngestError as exc:
         staging_path.unlink(missing_ok=True)
@@ -98,7 +101,7 @@ async def upload_source(file: UploadFile = File(...)) -> SourceOut:
             status_code=422, detail={"message": str(exc), "hint": exc.hint}
         ) from exc
     finally:
-        shutil.rmtree(staging_path.parent / staging_path.name, ignore_errors=True)
+        staging_path.unlink(missing_ok=True)
 
     await asyncio.to_thread(store.create_source, source)
     return SourceOut.of(source)

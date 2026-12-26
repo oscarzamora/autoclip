@@ -22,7 +22,7 @@ import stat
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from . import paths
 
@@ -80,6 +80,14 @@ class IngestSettings(BaseModel):
     cookies_from_browser: str = ""
     #: Offer YouTube's own auto-captions as a fast path, skipping Whisper.
     prefer_youtube_captions: bool = False
+    #: Empty uses AutoClip's default media directory.
+    media_directory: str = ""
+
+    @field_validator("media_directory")
+    @classmethod
+    def validate_media_directory(cls, value: str) -> str:
+        paths.media_root(value)
+        return value.strip()
 
 
 class ExportSettings(BaseModel):
@@ -92,6 +100,16 @@ class ExportSettings(BaseModel):
     crf: int = 18
     #: Also write a .srt sidecar next to each exported clip.
     write_srt: bool = False
+    #: Empty uses AutoClip's default exports directory.
+    output_directory: str = ""
+    #: Delete disposable work files after successful export, preserving the source for review.
+    cleanup_temporary: bool = True
+
+    @field_validator("output_directory")
+    @classmethod
+    def validate_output_directory(cls, value: str) -> str:
+        paths.export_root(value)
+        return value.strip()
 
 
 class Settings(BaseModel):
@@ -120,6 +138,11 @@ class Settings(BaseModel):
     _fallback_secrets: dict[str, str] = PrivateAttr(default_factory=dict)
 
     model_config = {"extra": "ignore"}
+
+    @model_validator(mode="after")
+    def validate_storage(self) -> Settings:
+        paths.validate_storage_roots(self.ingest.media_directory, self.export.output_directory)
+        return self
 
     def provider(self, name: str | None = None) -> ProviderSettings:
         """Return settings for ``name``, defaulting to the active provider."""

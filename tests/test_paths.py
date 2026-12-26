@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,33 @@ def test_defaults_under_the_user_home(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
 
     assert paths.root() == (tmp_path / ".autoclip").resolve()
+
+
+def test_relocated_home_and_explicit_override(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv(paths.ENV_HOME, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    marker_dir = tmp_path / ".autoclip"
+    marker_dir.mkdir()
+    relocated = tmp_path / "new-data"
+    relocated.mkdir()
+    (marker_dir / "location.json").write_text(
+        json.dumps({"root": str(relocated)}), encoding="utf-8"
+    )
+    assert paths.root() == relocated.resolve()
+    monkeypatch.setenv(paths.ENV_HOME, str(tmp_path / "explicit"))
+    assert paths.root() == (tmp_path / "explicit").resolve()
+
+
+def test_invalid_relocated_home_does_not_silently_create_an_empty_database(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv(paths.ENV_HOME, raising=False)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    marker_dir = tmp_path / ".autoclip"
+    marker_dir.mkdir()
+    (marker_dir / "location.json").write_text('{"root": "missing"}', encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Invalid AutoClip data location"):
+        paths.root()
 
 
 class TestLegacyHomeAdoption:

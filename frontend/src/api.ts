@@ -21,7 +21,7 @@ export interface Source {
   created_at: string
 }
 
-export type JobStatus = 'queued' | 'running' | 'failed' | 'done' | 'cancelled'
+export type JobStatus = 'queued' | 'running' | 'failed' | 'done' | 'cancelled' | 'awaiting_highlights'
 
 export interface Job {
   id: string
@@ -63,6 +63,7 @@ export interface Clip {
   hook: string
   score: number
   reason: string
+  description: string
   status: ClipStatus
   user_trimmed: boolean
   caption_style: string
@@ -138,6 +139,7 @@ export interface Settings {
     ytdlp_format: string
     cookies_from_browser: string
     prefer_youtube_captions: boolean
+    media_directory: string
   }
   export: {
     ratio: string
@@ -146,6 +148,8 @@ export interface Settings {
     prefer_hardware_encoder: boolean
     crf: number
     write_srt: boolean
+    output_directory: string
+    cleanup_temporary: boolean
   }
   insecure_secret_storage: boolean
   keys_present: Record<string, boolean>
@@ -252,6 +256,33 @@ export const api = {
 
   cancelJob: (id: string) => request<Job>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   retryJob: (id: string) => request<Job>(`/api/jobs/${id}/retry`, { method: 'POST' }),
+  manualInstructions: (id: string) =>
+    request<{ transcript_path: string; download_url: string; prompt: string }>(
+      `/api/jobs/${id}/manual-highlights`,
+    ),
+  submitManualHighlights: (id: string, jsonText: string) =>
+    request<{ submitted: number; accepted: number }>(`/api/jobs/${id}/manual-highlights`, {
+      method: 'POST',
+      body: JSON.stringify({ json_text: jsonText }),
+    }),
+  cleanupStatus: (id: string) =>
+    request<{
+      source_available: boolean
+      source_shared: boolean
+      automatic_cleanup: { removed_bytes: number; removed: string[]; skipped: string[] } | null
+    }>(`/api/jobs/${id}/cleanup`),
+  cleanupJob: (id: string, deleteSource: boolean) =>
+    request<{
+      removed_bytes: number
+      removed: string[]
+      skipped: string[]
+      source_removed?: boolean
+      source_bytes?: number
+      source_message?: string
+    }>(`/api/jobs/${id}/cleanup`, {
+      method: 'POST',
+      body: JSON.stringify({ delete_source: deleteSource }),
+    }),
 
   listClips: (jobId: string) => request<Clip[]>(`/api/jobs/${jobId}/clips`),
   getClip: (clipId: string) => request<Clip>(`/api/clips/${clipId}`),

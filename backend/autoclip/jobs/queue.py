@@ -17,9 +17,10 @@ import contextlib
 import logging
 from dataclasses import dataclass
 
+from .. import paths
 from ..db import store
 from ..db.models import Job
-from ..pipeline.runner import JobCancelled, PipelineRunner
+from ..pipeline.runner import HighlightsPending, JobCancelled, PipelineRunner
 from .events import Event, broker, progress_event
 
 log = logging.getLogger(__name__)
@@ -89,10 +90,16 @@ class JobQueue:
         if job is None or job.status in ("done", "failed", "cancelled"):
             return False
 
-        self._cancel_requested.add(job_id)
+        workspace = paths.job_work_dir(job_id)
+        if (workspace / "manual-candidates.json").is_file():
+            (workspace / "manual-cancel").touch()
         if job.status == "queued":
             store.update_job(job_id, status="cancelled")
+            if self._running_job_id == job_id:
+                self._cancel_requested.add(job_id)
             broker.publish(Event(type="cancelled", job_id=job_id))
+        else:
+            self._cancel_requested.add(job_id)
         return True
 
     def is_cancelled(self, job_id: str) -> bool:
@@ -101,7 +108,9 @@ class JobQueue:
     def status(self) -> QueueStatus:
         return QueueStatus(
             running_job_id=self._running_job_id,
-            queued=len(store.list_jobs(limit=100, status="queued")),
+            queued=sum(
+                not job.awaiting_highlights for job in store.list_jobs(limit=100, status="queued")
+            ),
         )
 
     # -- worker ------------------------------------------------------------
@@ -111,9 +120,9 @@ class JobQueue:
         assert wakeup is not None
 
         while not self._stopping:
+            wakeup.clear()
             job = await asyncio.to_thread(store.next_queued_job)
             if job is None:
-                wakeup.clear()
                 await wakeup.wait()
                 continue
 
@@ -126,6 +135,8 @@ class JobQueue:
             broker.publish(Event(type="failed", job_id=job.id, data={"error": "Source not found."}))
             return
 
+        if not await asyncio.to_thread(store.claim_queued_job, job.id):
+            return
         self._running_job_id = job.id
         broker.publish(Event(type="started", job_id=job.id))
         log.info("Starting job %s (%s).", job.id, source.title)
@@ -142,6 +153,12 @@ class JobQueue:
 
         try:
             clips = await asyncio.to_thread(_run_blocking, runner)
+        except HighlightsPending:
+            if self.is_cancelled(job.id):
+                store.update_job(job.id, status="cancelled")
+                broker.publish(Event(type="cancelled", job_id=job.id))
+            else:
+                broker.publish(Event(type="waiting", job_id=job.id))
         except JobCancelled:
             broker.publish(Event(type="cancelled", job_id=job.id))
             log.info("Job %s cancelled.", job.id)

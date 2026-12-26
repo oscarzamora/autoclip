@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
-from .. import paths
+from .. import cleanup, paths
 from ..config import load as load_settings
 from ..db import store
 from ..db.models import Export, new_id
@@ -18,6 +19,7 @@ from ..pipeline import export as export_module
 from ..pipeline.reframe.croppath import CropPath, centre_crop
 from ..pipeline.runner import JobWorkspace
 from ..pipeline.transcript import Transcript, Word
+from .locks import job_lock
 from .schemas import (
     CaptionPatchIn,
     CaptionStyleOut,
@@ -36,7 +38,14 @@ router = APIRouter(prefix="/api", tags=["clips"])
 def _clip_out(clip) -> ClipOut:
     edit = store.get_clip_edit(clip.id)
     exports = store.list_exports(clip.id)
-    return ClipOut.of(clip, edit=edit, exports=exports)
+    result = ClipOut.of(clip, edit=edit, exports=exports)
+    metadata = paths.job_work_dir(clip.job_id) / "manual-descriptions.json"
+    if metadata.is_file():
+        try:
+            result.description = json.loads(metadata.read_text(encoding="utf-8")).get(clip.id, "")
+        except (OSError, ValueError, AttributeError):
+            log.warning("Could not read manual descriptions for job %s.", clip.job_id)
+    return result
 
 
 async def list_clips_for_job(job_id: str) -> list[ClipOut]:
@@ -170,6 +179,14 @@ async def patch_captions(clip_id: str, payload: CaptionPatchIn) -> ClipOut:
 
 @router.post("/clips/{clip_id}/export", response_model=ExportOut, status_code=201)
 async def export_clip(clip_id: str, payload: ExportRequestIn) -> ExportOut:
+    clip = await asyncio.to_thread(store.get_clip, clip_id)
+    if clip is None:
+        raise HTTPException(status_code=404, detail="Clip not found.")
+    async with job_lock(clip.job_id):
+        return await _export_clip_locked(clip_id, payload)
+
+
+async def _export_clip_locked(clip_id: str, payload: ExportRequestIn) -> ExportOut:
     """Render one clip and return its download link."""
     clip = await asyncio.to_thread(store.get_clip, clip_id)
     if clip is None:
@@ -179,6 +196,10 @@ async def export_clip(clip_id: str, payload: ExportRequestIn) -> ExportOut:
     source = await asyncio.to_thread(store.get_source, job.source_id) if job else None
     if job is None or source is None:
         raise HTTPException(status_code=404, detail="The clip's source is missing.")
+    if job.status != "done":
+        raise HTTPException(status_code=409, detail="Wait until the job finishes before exporting.")
+    if not Path(source.path).is_file():
+        raise HTTPException(status_code=409, detail="The source copy is no longer available.")
 
     try:
         style = captions_module.get_style(payload.style)
@@ -197,7 +218,7 @@ async def export_clip(clip_id: str, payload: ExportRequestIn) -> ExportOut:
     crop_path = await asyncio.to_thread(_crop_path_for, workspace, clip, source, payload.ratio)
 
     destination = (
-        paths.exports_dir()
+        paths.export_root(settings.export.output_directory)
         / clip.job_id
         / export_module.output_filename(clip.title or f"clip-{clip.rank}", payload.ratio)
     )
@@ -233,6 +254,13 @@ async def export_clip(clip_id: str, payload: ExportRequestIn) -> ExportOut:
     )
     await asyncio.to_thread(store.create_export, record)
     await asyncio.to_thread(store.update_clip, clip_id, status="exported")
+    if settings.export.cleanup_temporary:
+        try:
+            cleanup_result = await asyncio.to_thread(cleanup.clean_temporary, job)
+            if cleanup_result["skipped"]:
+                log.warning("Cleanup skipped files for %s: %s", job.id, cleanup_result["skipped"])
+        except (OSError, ValueError):
+            log.exception("Could not clean temporary files for job %s.", job.id)
 
     return ExportOut.of(record)
 

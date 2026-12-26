@@ -8,11 +8,11 @@ You need **Python 3.11 or 3.12** (not 3.13 — MediaPipe has no wheels for it),
 **Node 20+**, and **ffmpeg built with libass**.
 
 ```bash
-git clone https://github.com/artbyjazi/autoclip
+git clone https://github.com/oscarzamora/autoclip
 cd autoclip
 uv venv --python 3.11
 uv pip install -e ".[dev]"
-autoclip doctor
+uv run --no-sync autoclip doctor
 ```
 
 `doctor` tells you exactly what's missing and how to fix it. Start there rather
@@ -26,19 +26,21 @@ npm install
 npm run dev
 ```
 
-`npm run dev` serves on 5173 and proxies `/api` to 8000, so run `autoclip serve`
+`npm run dev` serves on 5173 and proxies `/api` to 8000, so run `uv run --no-sync autoclip serve`
 alongside it for hot reload against a live backend.
 
 ## Before you open a PR
 
 ```bash
-ruff check . && ruff format --check .
-pytest -m "not slow"
-pytest -m slow          # real ffmpeg renders; slower, worth it
+uv run --no-sync ruff check .
+uv run --no-sync ruff format --check .
+uv run --no-sync pytest -m "not slow and not golden and not e2e"
+uv run --no-sync pytest -m "slow and not golden and not e2e"
 cd frontend && npm run build
 ```
 
-CI runs all of this on Linux, macOS, and Windows. The Windows leg is not
+The final test command runs real ffmpeg renders and is slower. CI runs backend
+checks on Linux, macOS, and Windows, and builds the frontend on Linux. The Windows leg is not
 decoration — filtergraph path escaping and keyring behaviour genuinely differ
 there, and both have already produced bugs.
 
@@ -103,5 +105,5 @@ to an ffmpeg build without libass, a GPU driver mismatch, or Python 3.13 — and
 
 ## Legal
 
-AutoClip bundles yt-dlp. It contains no DRM circumvention and will not accept
+AutoClip depends on yt-dlp. It contains no DRM circumvention and will not accept
 contributions that add any.

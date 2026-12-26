@@ -156,6 +156,7 @@ def pipeline_result(autoclip_home):
     settings.clips.min_duration_s = 12.0
     settings.clips.max_duration_s = 45.0
     settings.export.caption_style = "bold_pop"
+    settings.export.cleanup_temporary = False
     settings.export.ratio = "9:16"
 
     job = store.create_job(Job(id=new_id(), source_id=source.id, provider="scripted", settings={}))

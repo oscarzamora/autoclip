@@ -19,7 +19,6 @@ export function Settings() {
 
   const reload = () => {
     void api.getSettings().then(setSettings).catch((e) => setError(e as Error))
-    void api.providerStatus().then(setProviders).catch(() => undefined)
     void api.system().then(setSystem).catch(() => undefined)
   }
 
@@ -67,34 +66,42 @@ export function Settings() {
         </p>
       )}
 
-      <Section title="AI provider" note="Which model picks the clips.">
+      <Section title="Automatic AI provider" note="Only used when automatic highlight selection is selected.">
+        <button
+          className="btn btn-ghost mb-4"
+          onClick={() => { void api.providerStatus().then(setProviders).catch((e) => setError(e as Error)) }}
+        >
+          Check automatic providers
+        </button>
         <div className="space-y-1">
-          {providers.map((provider) => (
+          {Object.keys(settings.providers).map((name) => {
+            const provider = providers.find((item) => item.name === name)
+            return (
             <button
-              key={provider.name}
-              onClick={() => patch({ active_provider: provider.name })}
+              key={name}
+              onClick={() => patch({ active_provider: name })}
               className={[
                 'block w-full border-l-2 py-3 pl-3 text-left transition-colors duration-200',
-                provider.name === settings.active_provider
+                name === settings.active_provider
                   ? 'border-sodium-500 bg-ink-850/60'
                   : 'border-transparent hover:border-ink-700 hover:bg-ink-850/30',
               ].join(' ')}
             >
               <div className="flex items-baseline justify-between gap-4">
-                <span className="text-sm text-ink-100">{provider.name}</span>
+                <span className="text-sm text-ink-100">{name}</span>
                 <span
-                  className={`text-xs ${provider.available ? 'text-signal-good' : 'text-ink-500'}`}
+                  className={`text-xs ${provider?.available ? 'text-signal-good' : 'text-ink-500'}`}
                 >
-                  {provider.available ? 'reachable' : provider.detail || 'unavailable'}
+                  {provider ? (provider.available ? 'reachable' : provider.detail || 'unavailable') : 'not checked'}
                 </span>
               </div>
-              {provider.models.length > 0 && (
+              {provider && provider.models.length > 0 && (
                 <span className="numeric mt-1 block truncate text-xs text-ink-600">
                   {provider.models.slice(0, 6).join(' · ')}
                 </span>
               )}
             </button>
-          ))}
+          )})}
         </div>
 
         <div className="mt-6 grid gap-5 sm:grid-cols-2">
@@ -208,6 +215,13 @@ export function Settings() {
 
       <Section title="Ingest">
         <div className="grid gap-5 sm:grid-cols-2">
+          <Field
+            label="Download and source folder"
+            hint="Absolute folder for new YouTube downloads and copies of uploads. Existing sources stay where they are."
+            value={settings.ingest.media_directory}
+            placeholder="Default: .autoclip\media"
+            onCommit={(value) => patch({ ingest: { ...settings.ingest, media_directory: value } })}
+          />
           <Select
             label="YouTube cookies from"
             hint="YouTube blocks most anonymous downloads. Sign in in that browser and close it before downloading."
@@ -222,6 +236,13 @@ export function Settings() {
       </Section>
 
       <Section title="Export">
+        <Field
+          label="Export folder"
+          hint="Enter an absolute local folder and press Enter. Leave empty for the default AutoClip exports folder. Each job gets its own subfolder."
+          value={settings.export.output_directory}
+          placeholder="Default: .autoclip\exports"
+          onCommit={(value) => patch({ export: { ...settings.export, output_directory: value } })}
+        />
         <div className="grid gap-5 sm:grid-cols-2">
           <Select
             label="Default ratio"
@@ -266,6 +287,20 @@ export function Settings() {
             className="size-4 accent-sodium-500"
           />
           Also write an .srt sidecar
+        </label>
+        <label className="mt-4 flex items-start gap-3 text-sm text-ink-200">
+          <input
+            type="checkbox"
+            checked={settings.export.cleanup_temporary}
+            onChange={(e) => patch({ export: { ...settings.export, cleanup_temporary: e.target.checked } })}
+            className="mt-0.5 size-4 accent-sodium-500"
+          />
+          <span>
+            Delete temporary processing files after successful export
+            <span className="mt-1 block text-xs text-ink-500">
+              Keeps source video, transcript, crop data and finished exports for review.
+            </span>
+          </span>
         </label>
       </Section>
 

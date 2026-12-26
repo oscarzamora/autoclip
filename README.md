@@ -1,14 +1,16 @@
 # AutoClip
 
-**Open-source, local-first AI video clipper.** Long video in → ranked, caption-burned, speaker-tracked 9:16 clips out.
+**Open-source, local-first AI video clipper.** Turn long videos into captioned,
+reframed short clips for review.
 
-[![CI](https://github.com/artbyjazi/autoclip/actions/workflows/ci.yml/badge.svg)](https://github.com/artbyjazi/autoclip/actions/workflows/ci.yml)
+[![CI](https://github.com/oscarzamora/autoclip/actions/workflows/ci.yml/badge.svg)](https://github.com/oscarzamora/autoclip/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](https://www.python.org/)
 
-Paste a YouTube link or drop a file. AutoClip transcribes it, uses an LLM to find the moments worth clipping, reframes them to vertical while tracking whoever is speaking, burns in animated captions, and exports platform-ready MP4s.
+Paste a YouTube link or drop a file. AutoClip transcribes it, helps select highlights with your choice of tool, reframes the clips, burns in captions, and exports MP4s for review.
 
-No accounts. No uploads to anyone's servers. No watermarks. No subscription.
+The fully local provider option needs no uploads or subscription. Cowork and
+hosted provider options have their own account, privacy, and pricing terms.
 
 ---
 
@@ -16,12 +18,23 @@ No accounts. No uploads to anyone's servers. No watermarks. No subscription.
 
 Existing open-source clippers stop at "works on my machine" — no UI, janky reframing, ugly captions. AutoClip ships the whole loop: ingest → clips → review → export.
 
-Two ways to run it:
+Ways to run it:
 
-- **Fully local** — Whisper + Ollama. Nothing leaves your machine, no API costs.
-- **Bring your own key** — Anthropic, OpenAI, Gemini, or any OpenAI-compatible endpoint (OpenRouter, Groq, DeepSeek, LM Studio) for better clip selection.
+- **Manual handoff** — the web UI calls this **Copilot Cowork (manual)**.
+  Download the transcript, use the supplied prompt with Copilot Cowork or another
+  tool that can process it and return the requested JSON, then paste the response
+  back. No Cowork account is required by AutoClip itself. See
+  [the Windows walkthrough](README-YOUTUBE.md).
+- **Automatic, local** — select the configured Ollama provider for local
+  highlight selection.
+- **Automatic, hosted** — configure Anthropic, Gemini, or an OpenAI-compatible
+  endpoint such as OpenAI, OpenRouter, Groq, DeepSeek, or a local LM Studio server.
 
-Only transcript *text* is ever sent to a provider — never video or audio. With Ollama, nothing is sent at all.
+Automatic cloud providers receive transcript text, not video or audio. With the
+manual handoff, you choose what to share and where; service terms and costs
+depend on the tool. A locally hosted provider processes selection locally, but
+downloading videos or models still requires network access. Use only material
+you have permission to process.
 
 ## Status
 
@@ -33,10 +46,13 @@ Pre-1.0. The reframe quality bar hasn't been validated against a fixed golden se
 
 | | |
 |---|---|
+| **Git** | To clone the source checkout. Alternatively, download the repository ZIP from GitHub and extract it. |
 | **Python** | 3.11 or 3.12 — **not 3.13.** MediaPipe publishes no 3.13 wheels and the reframe stage needs it. |
 | **ffmpeg** | A *full* build with `libass` and `libx264`. Both `ffmpeg` and `ffprobe` on PATH. See below — the default package is the wrong one on macOS and Windows. |
 | **Node** | 20+, to build the UI. Not needed at runtime. |
-| **GPU** | Optional. NVIDIA or Apple Silicon speeds up transcription several-fold; CPU works, just slower. |
+| **uv** | The Python environment and package manager used below. A standard virtual environment and pip are an alternative. |
+| **GPU** | Optional. A supported NVIDIA GPU may accelerate transcription and encoding; CPU works too. |
+| **Disk and network** | Space for source videos, exports, working files and models. First-time model downloads and YouTube downloads require Internet access. |
 
 `autoclip doctor` checks all of this and tells you exactly what to fix. Run it before anything else.
 
@@ -66,37 +82,50 @@ sudo apt install ffmpeg
 
 ## Quickstart
 
-```bash
-git clone https://github.com/artbyjazi/autoclip.git
-```
+Install Git, [Python 3.11 or 3.12](https://www.python.org/downloads/),
+[Node.js 20+](https://nodejs.org/), [uv](https://docs.astral.sh/uv/getting-started/installation/),
+and FFmpeg with `ffprobe`, `libass`, and `libx264` as above. Reopen your
+terminal after installation so the commands are on `PATH`.
+
+In a terminal, clone the repository and build the frontend:
 
 ```bash
-cd autoclip && uv venv --python 3.11 && uv pip install -e ".[dev]"
+git clone https://github.com/oscarzamora/autoclip.git
+cd autoclip
+uv venv --python 3.11
+uv pip install -e ".[dev]"
+cd frontend
+npm ci
+npm run build
+cd ..
+uv run --no-sync autoclip doctor
+uv run --no-sync autoclip serve
 ```
 
-```bash
-cd frontend && npm install && npm run build && cd ..
-```
+Open `http://127.0.0.1:8000`; leave the terminal running and stop the server
+with Ctrl+C when finished. On Windows, after installation you can also start
+from the project root using `.\AutoClip.ps1`. See the
+[Windows setup and YouTube walkthrough](README-YOUTUBE.md) for detailed steps.
 
-```bash
-autoclip doctor
-```
-
-```bash
-autoclip serve
-```
-
-That opens `http://localhost:8000`. If you don't use [uv](https://docs.astral.sh/uv/), a plain `python -m venv .venv` and `pip install -e ".[dev]"` works the same way.
+If you don't use uv, create and activate a Python 3.11/3.12 virtual environment
+with `python -m venv .venv`, then run `pip install -e ".[dev]"`. On Windows,
+activate it with `.\.venv\Scripts\Activate.ps1`; on macOS/Linux, use
+`source .venv/bin/activate`. With that environment active, use `autoclip doctor`
+and `autoclip serve` instead of the `uv run --no-sync` commands above.
 
 ### Add a provider
 
-Clip selection needs a language model. Either paste a key in **Settings → Keys**, or:
+For automatic selection, configure a provider in **Settings** and select
+**Automatic (configured provider)** when starting a job. For a hosted provider,
+paste a key in **Settings → Keys**, or:
 
 ```bash
-autoclip config set-secret anthropic
+uv run --no-sync autoclip config set-secret anthropic
 ```
 
-Keys go into your OS keyring — Credential Manager, Keychain, or Secret Service — never into a config file. If no keyring backend exists, AutoClip falls back to a file **and says so**, in the UI and in `doctor`.
+Keys normally go into your OS keyring — Credential Manager, Keychain, or Secret
+Service. If no keyring backend exists, AutoClip falls back to storing them in
+`config.json` and warns in the UI and `doctor`. Never share or commit that file.
 
 For a fully local setup, install [Ollama](https://ollama.com) and pull a model instead:
 
@@ -122,19 +151,46 @@ Speaker diarization via WhisperX — what lets the reframe stage cut to whoever 
 
 ### Docker
 
-The guaranteed path — ffmpeg, Python version, and fonts all pinned:
+An alternative installation using Docker, which builds the UI and installs
+the runtime dependencies in an image:
 
 ```bash
 docker compose -f docker/compose.yaml up --build
 ```
 
 ```bash
-docker compose -f docker/compose.yaml --profile gpu up --build
+docker compose -f docker/compose.yaml --profile gpu up --build autoclip-gpu
 ```
 
-## Using it
+The GPU variant needs a compatible NVIDIA driver and container runtime. Select
+one service at a time; both publish the same port. Docker Compose keeps job
+data in its `autoclip-data` volume.
 
-Everything the UI does is also on the CLI:
+## Make your first YouTube clip
+
+1. Start AutoClip and open `http://127.0.0.1:8000`. In **Settings**, choose
+   download and export folders if you don't want the defaults. For automatic
+   selection, also configure and check a provider; the manual workflow does not
+   need one.
+2. On the home page, paste a YouTube URL you have permission to process. Open
+   **Options**, choose **Copilot Cowork (manual)** or **Automatic (configured
+   provider)**, set language and clip limits, and start the job.
+3. For manual selection, wait for **awaiting highlights**, download the
+   transcript, copy the supplied prompt into your chosen tool, and paste its
+   complete JSON response back into AutoClip. The transcript is shared with any
+   external service you choose. Automatic jobs do not need this handoff.
+4. Review the rendered clips and captions. Adjust trims and mark clips to keep;
+   export again to apply changes. MP4s are saved to the configured export
+   directory, in a job-specific folder. Publishing is manual.
+
+YouTube can block downloads or require a signed-in browser; see
+[troubleshooting](#troubleshooting). For a detailed manual example, see
+[the Windows walkthrough](README-YOUTUBE.md).
+
+## CLI
+
+The CLI supports automatic-provider jobs. The manual transcript handoff is
+available in the web UI:
 
 | command | does |
 |---|---|
@@ -176,15 +232,74 @@ Everything here is a real failure hit during development, not hypothetical.
 
 **No sound in the review player.** Click **Test audio** under the player. It measures the actual signal leaving the video element and tells you whether the problem is in AutoClip or between your browser and your speakers.
 
+**Captions appear twice.** The MP4 has captions burned into the picture. If a
+player automatically loads the matching optional SRT, disable its subtitle
+track; on a publishing platform, check whether automatic captions are also
+enabled. Uncheck **Include SRT** when re-exporting if a sidecar is not needed.
+Existing SRT files are not removed automatically.
+
+## Data and privacy
+
+By default, AutoClip keeps its database, configuration, source copies, working
+files and exports under `~/.autoclip/`. `AUTOCLIP_HOME` can change this root;
+download and export folders can also be configured independently. Retained
+transcripts, crop paths and job metadata support review and retries. Successful
+jobs can remove temporary audio and captions without deleting those records.
+Syncing any of these folders to a cloud service shares their contents with that
+service. See [the architecture](docs/ARCHITECTURE.md#data-and-resumption) and
+[security guidance](SECURITY.md).
+
+### Configuration
+
+The app creates `config.json` under the data root when settings are saved; no
+configuration file needs to be downloaded or created before first use. Open
+**Settings** in the UI to set the transcription language, clip duration and
+count, the YouTube cookie browser, folders, export options, and any automatic
+provider or key. Folder fields require absolute paths and are saved when you
+press Enter or leave the field.
+
+To find or inspect the configuration from the project root:
+
+```bash
+uv run --no-sync autoclip config path
+uv run --no-sync autoclip config show
+```
+
+For reference, these are example settings; prefer the UI to edit them, and do
+not replace an existing configuration with this partial example:
+
+```json
+{
+  "whisper": { "model": "small", "language": "" },
+  "clips": { "min_duration_s": 20, "max_duration_s": 90, "max_clips": 10 },
+  "ingest": { "media_directory": "", "cookies_from_browser": "" },
+  "export": { "output_directory": "", "write_srt": false }
+}
+```
+
+An empty language enables detection, and empty folder values use the defaults.
+Set the cookie browser only when needed and only for content you are authorized
+to access. See the [Windows walkthrough](README-YOUTUBE.md#folders-and-disk-space)
+for folder behavior and [provider setup](#add-a-provider) for automatic models.
+
+`config show` omits secrets, but the file itself can contain plaintext fallback
+keys if an OS keyring is unavailable. Treat configuration files and transcripts
+as private. On Windows the default data root is `%USERPROFILE%\.autoclip`; on
+macOS/Linux it is `~/.autoclip`. `AUTOCLIP_HOME` takes precedence over the
+optional local location marker. Existing job paths are not automatically
+relocated when you change folder settings.
+
 ## How it works
 
 ```
 ingest → prepare → transcribe → highlights → reframe → captions → export
 ```
 
-Each stage writes artifacts to `~/.autoclip/work/{job_id}/`, so a retry resumes at the stage that failed rather than starting over. Two decisions carry most of the design:
+The pipeline caches reusable artifacts under the data root's `work/{job_id}/`.
+Retries reuse available artifacts; missing ones may need to be regenerated.
+Two decisions carry most of the design:
 
-**Highlight detection returns word indices, not timestamps.** Models are unreliable at arithmetic and completely reliable at copying a number they can see. Timing is looked up from measured word timings afterwards.
+**Highlight detection returns word indices, not timestamps.** Timing is looked up from measured word timings afterwards. Model output is validated, but can still be wrong and needs review.
 
 **Crop paths never interpolate across a cut.** Shots are detected first and framed independently. Panning through an edit is the most obvious sign of an auto-reframed video.
 
@@ -217,8 +332,15 @@ Prompts and caption styles are the highest-leverage places to start, and neither
 
 ## Legal
 
-AutoClip bundles [yt-dlp](https://github.com/yt-dlp/yt-dlp). **Only download content you own or have the rights to process.** AutoClip contains no workarounds for DRM or paywalled content and never will.
+AutoClip depends on [yt-dlp](https://github.com/yt-dlp/yt-dlp). **Only download content you own or have the rights to process.** AutoClip contains no workarounds for DRM or paywalled content and never will.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Bundled fonts (Anton, Inter) are under the SIL Open Font License.
+Project code is MIT — see [LICENSE](LICENSE). Bundled Anton, Inter, Archivo,
+and Instrument Serif fonts are separately licensed under the SIL Open Font
+License; see their [copyright notices and license](backend/autoclip/assets/fonts/OFL.txt).
+Dependencies, downloaded models, external services and content have their own
+licenses and terms.
+
+This project builds on [artbyjazi/autoclip](https://github.com/artbyjazi/autoclip);
+the original copyright notice is retained in the MIT license.

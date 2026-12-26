@@ -18,11 +18,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import paths
+from .. import cleanup, paths
 from ..config import Settings
 from ..config import load as load_settings
 from ..db import store
-from ..db.models import Clip, Export, Job, Source, new_id, utcnow
+from ..db.models import WAITING_HIGHLIGHTS_STAGE, Clip, Export, Job, Source, new_id, utcnow
 from ..db.models import Transcript as TranscriptRow
 from ..providers import build_provider, detection_config
 from . import Stage, captions, export, ffmpeg, highlights, prepare, transcribe
@@ -47,6 +47,10 @@ STAGE_WEIGHTS: dict[Stage, float] = {
 
 class JobCancelled(RuntimeError):
     """The job was cancelled by the user."""
+
+
+class HighlightsPending(RuntimeError):
+    """The job is waiting for externally selected highlights."""
 
 
 class PipelineError(RuntimeError):
@@ -115,7 +119,13 @@ class PipelineRunner:
     ) -> None:
         self.job = job
         self.source = source
-        self.settings = settings or load_settings()
+        if settings is not None:
+            self.settings = settings
+        elif job.settings:
+            self.settings = Settings.model_validate(job.settings)
+            self.settings._fallback_secrets = load_settings()._fallback_secrets.copy()
+        else:
+            self.settings = load_settings()
         self.on_progress = on_progress
         self._is_cancelled = is_cancelled or (lambda: False)
         self.workspace = JobWorkspace(job.id)
@@ -183,11 +193,23 @@ class PipelineRunner:
         except JobCancelled:
             store.update_job(self.job.id, status="cancelled", finished_at=utcnow(), progress=0.0)
             raise
+        except HighlightsPending:
+            raise
         except Exception as exc:
             log.exception("Job %s failed.", self.job.id)
             store.update_job(self.job.id, status="failed", error=str(exc), finished_at=utcnow())
             raise
 
+        if self.settings.export.cleanup_temporary:
+            try:
+                report = cleanup.clean_temporary(self.job)
+                self.workspace.root.joinpath("cleanup-report.json").write_text(
+                    json.dumps(report), encoding="utf-8"
+                )
+                if report["skipped"]:
+                    log.warning("Cleanup skipped files for %s: %s", self.job.id, report["skipped"])
+            except (OSError, ValueError):
+                log.exception("Could not clean temporary files for job %s.", self.job.id)
         store.update_job(self.job.id, status="done", progress=1.0, finished_at=utcnow())
         return clips
 
@@ -280,6 +302,15 @@ class PipelineRunner:
             self._finish_stage(stage)
             return existing
 
+        if self.job.provider == "manual":
+            store.update_job(
+                self.job.id,
+                status="queued",
+                current_stage=WAITING_HIGHLIGHTS_STAGE,
+                progress=self._completed_weight,
+            )
+            raise HighlightsPending()
+
         provider_name = self.job.provider or self.settings.active_provider
         provider = build_provider(provider_name, self.settings)
         config = detection_config(self.settings)
@@ -359,7 +390,7 @@ class PipelineRunner:
         style = captions.get_style(self.settings.export.caption_style)
         ratio = self.settings.export.ratio
         source_path = Path(self.source.path)
-        destination_dir = paths.exports_dir() / self.job.id
+        destination_dir = paths.export_root(self.settings.export.output_directory) / self.job.id
         destination_dir.mkdir(parents=True, exist_ok=True)
 
         for index, clip in enumerate(clips):

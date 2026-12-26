@@ -449,7 +449,7 @@ def clip(
             if ingest.is_youtube_url(target):
                 source = ingest.ingest_youtube(target, settings.ingest)
             else:
-                source = ingest.ingest_file(Path(target))
+                source = ingest.ingest_file(Path(target), settings=settings.ingest)
     except ingest.IngestError as exc:
         console.print(f"\n[red]Ingest failed.[/red] {exc}")
         raise typer.Exit(1) from exc

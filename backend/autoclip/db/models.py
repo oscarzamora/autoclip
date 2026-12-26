@@ -18,6 +18,8 @@ SourceType = Literal["youtube", "upload"]
 JobStatus = Literal["queued", "running", "failed", "done", "cancelled"]
 ClipStatus = Literal["candidate", "kept", "discarded", "exported"]
 
+WAITING_HIGHLIGHTS_STAGE = "awaiting_highlights"
+
 
 def new_id() -> str:
     """Generate a short, filesystem-safe, collision-resistant identifier."""
@@ -80,6 +82,10 @@ class Job:
     updated_at: str = field(default_factory=utcnow)
     started_at: str | None = None
     finished_at: str | None = None
+
+    @property
+    def awaiting_highlights(self) -> bool:
+        return self.status == "queued" and self.current_stage == WAITING_HIGHLIGHTS_STAGE
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Job:

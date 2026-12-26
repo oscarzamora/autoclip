@@ -50,7 +50,7 @@ export function useJobStream(jobId: string | undefined) {
     source.addEventListener('snapshot', (event) => {
       const data = JSON.parse((event as MessageEvent).data) as Job
       setJob(data)
-      if (['done', 'failed', 'cancelled'].includes(data.status)) close()
+      if (['done', 'failed', 'cancelled', 'awaiting_highlights'].includes(data.status)) close()
     })
 
     source.addEventListener('progress', (event) => {
@@ -81,6 +81,10 @@ export function useJobStream(jobId: string | undefined) {
     source.addEventListener('done', terminal('done'))
     source.addEventListener('failed', terminal('failed'))
     source.addEventListener('cancelled', terminal('cancelled'))
+    source.addEventListener('waiting', () => {
+      void api.getJob(jobId).then(setJob).catch(() => undefined)
+      close()
+    })
 
     source.onerror = () => setConnected(false)
 
@@ -90,6 +94,14 @@ export function useJobStream(jobId: string | undefined) {
       sourceRef.current = null
     }
   }, [jobId])
+
+  useEffect(() => {
+    if (!jobId || !job || !['queued', 'running'].includes(job.status)) return
+    const timer = setInterval(() => {
+      void api.getJob(jobId).then(setJob).catch(() => undefined)
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [jobId, job?.status])
 
   return { job, progress, connected, setJob }
 }

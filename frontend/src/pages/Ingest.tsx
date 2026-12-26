@@ -7,7 +7,6 @@ import {
   formatDuration,
   type Job,
   type JobSettingsOverrides,
-  type ProviderStatus,
 } from '../api'
 import { ErrorNote } from '../components/ErrorNote'
 
@@ -17,15 +16,13 @@ export function Ingest() {
   const [busy, setBusy] = useState<'url' | 'file' | null>(null)
   const [error, setError] = useState<ApiError | Error | null>(null)
   const [jobs, setJobs] = useState<Job[]>([])
-  const [providers, setProviders] = useState<ProviderStatus[]>([])
-  const [overrides, setOverrides] = useState<JobSettingsOverrides>({})
+  const [overrides, setOverrides] = useState<JobSettingsOverrides>({ provider: 'manual' })
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [dragging, setDragging] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     api.listJobs(8).then(setJobs).catch(() => undefined)
-    api.providerStatus().then(setProviders).catch(() => undefined)
   }, [])
 
   const start = useCallback(
@@ -53,14 +50,12 @@ export function Ingest() {
 
   const submitFile = (file: File) => void start('file', () => api.uploadSource(file))
 
-  const usableProvider = providers.find((p) => p.available)
-
   return (
     <div className="pt-14">
       {/* Masthead. Left-aligned and asymmetric — the field is the subject, not
           a centred hero card. */}
       <div className="rise max-w-3xl">
-        <p className="eyebrow">Local · No accounts · No watermarks</p>
+        <p className="eyebrow">Local processing · Manual Copilot highlights</p>
         <h1 className="mt-5 font-display text-[clamp(2.75rem,7vw,5.5rem)] leading-[0.95] text-ink-100">
           Long video in.
           <br />
@@ -99,13 +94,16 @@ export function Ingest() {
           <p className="mt-3 text-xs leading-relaxed text-ink-500">
             Only download video you own or have the rights to process.
           </p>
+          <p className="mt-3 text-sm text-ink-300">
+            Transcribe locally, select highlights with Copilot Cowork, then export locally.
+            Set the spoken language in Options if needed.
+          </p>
 
           <AdvancedOptions
             open={advancedOpen}
             onToggle={() => setAdvancedOpen((v) => !v)}
             overrides={overrides}
             onChange={setOverrides}
-            providers={providers}
           />
         </section>
 
@@ -162,17 +160,6 @@ export function Ingest() {
         </div>
       )}
 
-      {providers.length > 0 && !usableProvider && (
-        <p className="mt-10 max-w-3xl border-l-2 border-sodium-600 pl-4 text-sm text-ink-300">
-          No AI provider is reachable yet, so clip selection will fail. Add an API key or
-          start Ollama in{' '}
-          <a href="/settings" className="text-sodium-500 underline underline-offset-4">
-            Settings
-          </a>
-          .
-        </p>
-      )}
-
       <RecentJobs jobs={jobs} />
     </div>
   )
@@ -183,13 +170,11 @@ function AdvancedOptions({
   onToggle,
   overrides,
   onChange,
-  providers,
 }: {
   open: boolean
   onToggle: () => void
   overrides: JobSettingsOverrides
   onChange: (next: JobSettingsOverrides) => void
-  providers: ProviderStatus[]
 }) {
   const set = <K extends keyof JobSettingsOverrides>(key: K, value: JobSettingsOverrides[K]) =>
     onChange({ ...overrides, [key]: value })
@@ -216,16 +201,23 @@ function AdvancedOptions({
         <div className="overflow-hidden">
           <div className="grid gap-x-8 gap-y-5 pt-5 sm:grid-cols-2">
             <Selector
-              label="Provider"
-              value={overrides.provider ?? ''}
-              onChange={(v) => set('provider', v || undefined)}
+              label="Highlight selection"
+              value={overrides.provider ?? 'automatic'}
+              onChange={(v) => set('provider', v === 'automatic' ? undefined : v)}
               options={[
-                { value: '', label: 'Use default' },
-                ...providers.map((p) => ({
-                  value: p.name,
-                  label: p.available ? p.name : `${p.name} — unavailable`,
-                  disabled: !p.available,
-                })),
+                { value: 'manual', label: 'Copilot Cowork (manual)' },
+                { value: 'automatic', label: 'Automatic (configured provider)' },
+              ]}
+            />
+            <Selector
+              label="Spoken language"
+              value={overrides.language === '' ? 'auto' : overrides.language ?? 'saved'}
+              onChange={(v) => set('language', v === 'saved' ? undefined : v === 'auto' ? '' : v)}
+              options={[
+                { value: 'saved', label: 'Use saved setting' },
+                { value: 'auto', label: 'Auto-detect' },
+                { value: 'es', label: 'Spanish' },
+                { value: 'en', label: 'English' },
               ]}
             />
             <Selector
@@ -387,10 +379,15 @@ function StatusTag({ job }: { job: Job }) {
     failed: 'text-signal-bad',
     running: 'text-sodium-500',
     queued: 'text-ink-400',
+    awaiting_highlights: 'text-sodium-500',
     cancelled: 'text-ink-500',
   }
   const label =
-    job.status === 'running' ? `${Math.round(job.progress * 100)}%` : job.status
+    job.status === 'running'
+      ? `${Math.round(job.progress * 100)}%`
+      : job.status === 'awaiting_highlights'
+        ? 'awaiting highlights'
+        : job.status
 
   return (
     <span className={`numeric justify-self-end text-xs ${tone[job.status] ?? 'text-ink-400'}`}>

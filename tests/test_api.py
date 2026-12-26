@@ -6,15 +6,23 @@ migration, event broker binding, and job queue startup are all covered too.
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
+import stat
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from autoclip import app as app_module
-from autoclip import config
+from autoclip import config, paths
 from autoclip.app import create_app
 from autoclip.db import store
-from autoclip.db.models import Clip, Job, Source, new_id
+from autoclip.db.models import WAITING_HIGHLIGHTS_STAGE, Clip, Export, Job, Source, new_id
+from autoclip.pipeline.runner import HighlightsPending, PipelineRunner
+from autoclip.pipeline.transcript import Transcript, Word
 from fastapi.testclient import TestClient
 
 
@@ -29,12 +37,14 @@ def client(autoclip_home, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClien
 
 
 @pytest.fixture
-def source() -> Source:
+def source(tmp_path) -> Source:
+    source_path = tmp_path / "source.mp4"
+    source_path.write_bytes(b"fixture")
     return store.create_source(
         Source(
             id=new_id(),
             type="upload",
-            path="C:/media/video.mp4",
+            path=str(source_path),
             title="Test source",
             duration_s=600.0,
             width=1920,
@@ -121,6 +131,35 @@ class TestSettings:
         )
 
         assert response.status_code == 400
+
+    def test_storage_folders_are_configurable_and_cannot_overlap(
+        self, client: TestClient, tmp_path
+    ) -> None:
+        downloads = tmp_path / "Downloads"
+        exports = tmp_path / "Exports"
+        response = client.put(
+            "/api/settings",
+            json={
+                "ingest": {"media_directory": str(downloads)},
+                "export": {"output_directory": str(exports), "cleanup_temporary": True},
+            },
+        )
+        assert response.status_code == 200
+        assert response.json()["ingest"]["media_directory"] == str(downloads)
+        assert response.json()["export"]["output_directory"] == str(exports)
+        assert (
+            client.put(
+                "/api/settings", json={"export": {"output_directory": "relative-folder"}}
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(
+                "/api/settings", json={"export": {"output_directory": str(downloads / "nested")}}
+            ).status_code
+            == 400
+        )
+        assert client.get("/api/settings").json()["export"]["output_directory"] == str(exports)
 
     def test_secrets_are_never_returned(self, client: TestClient, fake_keyring) -> None:
         client.put("/api/settings/secrets", json={"key": "anthropic", "value": "sk-secret-value"})
@@ -252,6 +291,236 @@ class TestJobs:
         assert client.post("/api/jobs/nope/retry").status_code == 404
 
 
+class TestManualHighlights:
+    @pytest.fixture
+    def waiting_job(self, client: TestClient, source: Source, monkeypatch) -> Job:
+        response = client.post(
+            "/api/jobs",
+            json={
+                "source_id": source.id,
+                "settings": {
+                    "provider": "manual",
+                    "language": "es",
+                    "max_clips": 3,
+                    "min_duration_s": 20,
+                    "max_duration_s": 60,
+                },
+            },
+        )
+        assert response.status_code == 201
+        job = store.get_job(response.json()["id"])
+        workspace = paths.job_work_dir(job.id)
+        workspace.mkdir(parents=True)
+        (workspace / "audio.wav").write_bytes(b"already prepared")
+        (workspace / "silences.json").write_text("[]", encoding="utf-8")
+        Transcript(
+            words=[Word(text=f"word{i}.", start=i * 3.0, end=i * 3.0 + 1) for i in range(25)],
+            language="es",
+            model="small",
+        ).save(workspace / "transcript.json")
+        monkeypatch.setattr("autoclip.pipeline.runner.prepare.generate_thumbnails", lambda *a: None)
+        monkeypatch.setattr(
+            "autoclip.pipeline.runner.build_provider",
+            lambda *a: pytest.fail("manual jobs must not contact a provider"),
+        )
+        runner = PipelineRunner(job, source)
+        assert runner.settings.whisper.language == "es"
+        assert runner.settings.clips.max_clips == 3
+        with pytest.raises(HighlightsPending):
+            asyncio.run(runner.run())
+        return store.get_job(job.id)
+
+    @staticmethod
+    def payload(end: int = 12) -> str:
+        return json.dumps(
+            {
+                "clips": [
+                    {
+                        "start_word_index": 1,
+                        "end_word_index": end,
+                        "title": "Title",
+                        "hook": "Invented hook",
+                        "reason": "Good moment",
+                        "score": 90,
+                        "description": "Draft description",
+                    }
+                ]
+            }
+        )
+
+    def test_waits_durably_and_provides_transcript(self, client: TestClient, waiting_job: Job):
+        assert waiting_job.awaiting_highlights
+        assert store.next_queued_job() is None
+        assert client.get(f"/api/jobs/{waiting_job.id}").json()["status"] == "awaiting_highlights"
+        instructions = client.get(f"/api/jobs/{waiting_job.id}/manual-highlights").json()
+        assert "zero-based" in instructions["prompt"]
+        assert len(client.get(instructions["download_url"]).json()["words"]) == 25
+        events = client.get(f"/api/jobs/{waiting_job.id}/events")
+        assert '"status":"awaiting_highlights"' in events.text
+
+    def test_invalid_submission_keeps_waiting(self, client: TestClient, waiting_job: Job):
+        response = client.post(
+            f"/api/jobs/{waiting_job.id}/manual-highlights", json={"json_text": self.payload(50)}
+        )
+        assert response.status_code == 400
+        assert "Invalid word range" in response.json()["detail"]
+        assert store.get_job(waiting_job.id).awaiting_highlights
+        assert not store.list_clips(waiting_job.id)
+
+    def test_submit_once_and_resume_without_provider(
+        self, client: TestClient, waiting_job: Job, source: Source, monkeypatch
+    ):
+        text = self.payload()
+        response = client.post(
+            f"/api/jobs/{waiting_job.id}/manual-highlights", json={"json_text": text}
+        )
+        assert response.json() == {"submitted": 1, "accepted": 1}
+        assert (
+            client.post(
+                f"/api/jobs/{waiting_job.id}/manual-highlights", json={"json_text": text}
+            ).status_code
+            == 409
+        )
+        job = store.get_job(waiting_job.id)
+        assert job.status == "queued" and job.current_stage == "highlights"
+        clips = client.get(f"/api/jobs/{job.id}/clips").json()
+        assert clips[0]["hook"].startswith("word")
+        assert clips[0]["hook"] != "Invented hook"
+        assert clips[0]["description"] == "Draft description"
+        assert (paths.job_work_dir(job.id) / "manual-candidates.json").read_text(
+            encoding="utf-8"
+        ) == text
+
+        runner = PipelineRunner(job, source)
+        monkeypatch.setattr(runner, "_stage_reframe", lambda *_: {})
+        monkeypatch.setattr(runner, "_stage_export", lambda *_: None)
+        assert len(asyncio.run(runner.run())) == 1
+        assert store.get_job(job.id).status == "done"
+
+    def test_cancel_and_retry_waiting_job(self, client: TestClient, waiting_job: Job):
+        assert client.post(f"/api/jobs/{waiting_job.id}/cancel").json()["status"] == "cancelled"
+        assert client.post(f"/api/jobs/{waiting_job.id}/retry").json()["status"] == "queued"
+        retried = store.get_job(waiting_job.id)
+        assert retried.current_stage != WAITING_HIGHLIGHTS_STAGE
+        assert store.next_queued_job().id == waiting_job.id
+
+    def test_simultaneous_submissions_only_resume_once(self, client: TestClient, waiting_job: Job):
+        def submit():
+            return client.post(
+                f"/api/jobs/{waiting_job.id}/manual-highlights",
+                json={"json_text": self.payload()},
+            ).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = list(executor.map(lambda _: submit(), range(2)))
+        assert sorted(statuses) == [200, 409]
+        assert len(store.list_clips(waiting_job.id)) == 1
+
+    def test_job_settings_preserve_fallback_secrets(
+        self, client: TestClient, source: Source, no_keyring
+    ):
+        config.set_secret("anthropic", "test-secret")
+        job = Job(id=new_id(), source_id=source.id, settings=config.Settings().model_dump())
+        runner = PipelineRunner(job, source)
+        assert config.get_secret("anthropic", runner.settings) == "test-secret"
+
+
+class TestCleanup:
+    @pytest.fixture
+    def finished(self, client: TestClient, tmp_path):
+        downloads = tmp_path / "Downloads"
+        outputs = tmp_path / "Exports"
+        settings = config.Settings()
+        settings.ingest.media_directory = str(downloads)
+        settings.export.output_directory = str(outputs)
+        source_id = new_id()
+        managed = downloads / source_id / "source.mp4"
+        managed.parent.mkdir(parents=True)
+        managed.write_bytes(b"managed copy")
+        original = tmp_path / "original.mp4"
+        original.write_bytes(b"original")
+        source = store.create_source(Source(id=source_id, type="upload", path=str(managed)))
+        job = store.create_job(
+            Job(
+                id=new_id(),
+                source_id=source.id,
+                status="done",
+                settings=settings.model_dump(mode="json"),
+            )
+        )
+        clip = Clip(id=new_id(), job_id=job.id, start_s=0, end_s=30, title="Example")
+        store.replace_clips(job.id, [clip])
+        output = outputs / job.id / "clip.mp4"
+        output.parent.mkdir(parents=True)
+        output.write_bytes(b"finished clip")
+        store.create_export(
+            Export(id=new_id(), clip_id=clip.id, path=str(output), size_bytes=output.stat().st_size)
+        )
+        workspace = paths.job_work_dir(job.id)
+        (workspace / "captions").mkdir(parents=True)
+        (workspace / "captions" / "temp.ass").write_text("temp", encoding="utf-8")
+        os.chmod(workspace / "captions", stat.S_IREAD)
+        (workspace / "audio.wav").write_bytes(b"temporary")
+        (workspace / "transcript.json").write_text("{}", encoding="utf-8")
+        return job, source, managed, original, output, workspace, clip
+
+    def test_cleanup_keeps_outputs_and_original_then_removes_managed_copy(
+        self, client: TestClient, finished
+    ):
+        job, _, managed, original, output, workspace, _ = finished
+        response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+        assert response.status_code == 200
+        assert not (workspace / "audio.wav").exists()
+        assert not (workspace / "captions").exists()
+        assert (workspace / "transcript.json").exists()
+        assert managed.exists() and output.exists() and original.exists()
+        response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": True})
+        assert response.json()["source_removed"] is True
+        assert not managed.exists()
+        assert output.read_bytes() == b"finished clip"
+        assert original.read_bytes() == b"original"
+        assert client.get(f"/api/jobs/{job.id}/cleanup").json()["source_available"] is False
+        assert client.post("/api/jobs", json={"source_id": job.source_id}).status_code == 409
+
+    def test_shared_source_is_never_deleted(self, client: TestClient, finished):
+        job, source, managed, _, output, _, _ = finished
+        store.create_job(Job(id=new_id(), source_id=source.id, status="failed"))
+        response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": True})
+        assert response.json()["source_removed"] is False
+        assert "Another job" in response.json()["source_message"]
+        assert managed.exists() and output.exists()
+
+    def test_unmanaged_source_and_export_inside_scratch_are_protected(
+        self, client: TestClient, finished, tmp_path
+    ):
+        job, source, managed, original, output, workspace, clip = finished
+        outside_source = store.create_source(Source(id=new_id(), type="upload", path=str(original)))
+        outside_job = store.create_job(Job(id=new_id(), source_id=outside_source.id, status="done"))
+        outside_clip = Clip(id=new_id(), job_id=outside_job.id, start_s=0, end_s=10)
+        store.replace_clips(outside_job.id, [outside_clip])
+        store.create_export(Export(id=new_id(), clip_id=outside_clip.id, path=str(output)))
+        response = client.post(f"/api/jobs/{outside_job.id}/cleanup", json={"delete_source": True})
+        assert response.json()["source_removed"] is False
+        assert original.exists()
+
+        nested_export = workspace / "captions" / "saved.mp4"
+        nested_export.write_bytes(b"protected")
+        store.create_export(Export(id=new_id(), clip_id=clip.id, path=str(nested_export)))
+        response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+        assert response.json()["skipped"]
+        assert nested_export.read_bytes() == b"protected"
+        assert managed.exists() and output.exists()
+
+    def test_cannot_clean_unfinished_job(self, client: TestClient, finished):
+        job, _, managed, _, _, workspace, _ = finished
+        store.update_job(job.id, status="running")
+        assert (
+            client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": True}).status_code
+            == 409
+        )
+        assert managed.exists() and (workspace / "audio.wav").exists()
+
+
 class TestClips:
     @pytest.fixture
     def job_with_clips(self, source: Source) -> Job:
@@ -281,6 +550,39 @@ class TestClips:
         assert len(clips) == 3
         assert [c["rank"] for c in clips] == [1, 2, 3]
         assert clips[0]["duration_s"] == pytest.approx(40.0)
+
+    def test_reexport_uses_current_configured_folder(
+        self, client: TestClient, job_with_clips: Job, tmp_path, monkeypatch
+    ) -> None:
+        from autoclip.api import clips as clips_api
+        from autoclip.api.schemas import WordOut
+
+        output = tmp_path / "chosen-output"
+        assert (
+            client.put(
+                "/api/settings", json={"export": {"output_directory": str(output)}}
+            ).status_code
+            == 200
+        )
+        clip = store.list_clips(job_with_clips.id)[0]
+
+        async def words(_clip_id):
+            return [WordOut(text="Hello", start=clip.start_s, end=clip.start_s + 0.5)]
+
+        def render(request, **_kwargs):
+            request.destination.parent.mkdir(parents=True, exist_ok=True)
+            request.destination.write_bytes(b"finished")
+
+        monkeypatch.setattr(clips_api, "clip_words", words)
+        monkeypatch.setattr(clips_api, "_crop_path_for", lambda *_args: None)
+        monkeypatch.setattr(clips_api.export_module, "export_clip", render)
+        response = client.post(
+            f"/api/clips/{clip.id}/export",
+            json={"ratio": "9:16", "style": "bold_pop", "write_srt": False},
+        )
+        assert response.status_code == 201
+        assert Path(store.get_export(response.json()["id"]).path).is_relative_to(output)
+        assert client.get(response.json()["download_url"]).content == b"finished"
 
     def test_patch_title_and_status(self, client: TestClient, job_with_clips: Job) -> None:
         clip_id = client.get(f"/api/jobs/{job_with_clips.id}/clips").json()[0]["id"]

@@ -29,7 +29,12 @@ export function Review() {
   const [wordsDirty, setWordsDirty] = useState(false)
   const [savingWords, setSavingWords] = useState(false)
   const [exporting, setExporting] = useState<Set<string>>(new Set())
+  const [writeSrt, setWriteSrt] = useState(true)
   const [error, setError] = useState<Error | null>(null)
+  const [cleanupStatus, setCleanupStatus] = useState<Awaited<ReturnType<typeof api.cleanupStatus>> | null>(null)
+  const [cleanupResult, setCleanupResult] = useState<Awaited<ReturnType<typeof api.cleanupJob>> | null>(null)
+  const [deleteSource, setDeleteSource] = useState(false)
+  const [cleaning, setCleaning] = useState(false)
 
   useEffect(() => {
     if (!jobId) return
@@ -41,6 +46,7 @@ export function Review() {
         setSelectedId((current) => current ?? loadedClips[0]?.id ?? null)
       })
       .catch((err) => setError(err as Error))
+    void api.cleanupStatus(jobId).then(setCleanupStatus).catch(() => undefined)
   }, [jobId])
 
   const selected = useMemo(
@@ -118,7 +124,7 @@ export function Review() {
     setExporting((current) => new Set(current).add(clip.id))
     setError(null)
     try {
-      await api.exportClip(clip.id, clip.ratio, clip.caption_style)
+      await api.exportClip(clip.id, clip.ratio, clip.caption_style, writeSrt)
       patchClip(await api.getClip(clip.id))
     } catch (err) {
       setError(err as Error)
@@ -134,6 +140,25 @@ export function Review() {
   const exportKept = async () => {
     const targets = clips.filter((clip) => clip.status === 'kept')
     for (const clip of targets) await exportClip(clip)
+  }
+
+  const cleanFiles = async () => {
+    if (!jobId) return
+    const message = deleteSource
+      ? 'Delete this job’s temporary files and AutoClip’s source copy? Original uploads and finished exports are kept. Preview and re-export will no longer work.'
+      : 'Delete this job’s temporary processing files? The source, transcript and finished exports will be kept.'
+    if (!window.confirm(message)) return
+    setCleaning(true)
+    setError(null)
+    try {
+      setCleanupResult(await api.cleanupJob(jobId, deleteSource))
+      setCleanupStatus(await api.cleanupStatus(jobId))
+      setDeleteSource(false)
+    } catch (err) {
+      setError(err as Error)
+    } finally {
+      setCleaning(false)
+    }
   }
 
   const keptCount = clips.filter((clip) => clip.status === 'kept').length
@@ -165,7 +190,11 @@ export function Review() {
           <span className="numeric text-xs text-ink-500">
             {clips.length} clips · {keptCount} kept
           </span>
-          <button onClick={exportKept} disabled={keptCount === 0} className="btn btn-primary">
+          <label className="flex items-center gap-2 text-xs text-ink-300">
+            <input type="checkbox" checked={writeSrt} onChange={(e) => setWriteSrt(e.target.checked)} />
+            Include SRT
+          </label>
+          <button onClick={exportKept} disabled={keptCount === 0 || cleaning || cleanupStatus?.source_available === false} className="btn btn-primary">
             Export kept
           </button>
         </div>
@@ -176,6 +205,42 @@ export function Review() {
           <ErrorNote error={error} onDismiss={() => setError(null)} />
         </div>
       )}
+
+      <section className="mt-6 border border-ink-800 p-4 text-sm text-ink-300">
+        <p className="eyebrow">Manage disk space</p>
+        {cleanupStatus?.automatic_cleanup && (
+          <p className="mt-2 text-xs">
+            Automatic cleanup removed {formatBytes(cleanupStatus.automatic_cleanup.removed_bytes)}.
+            {cleanupStatus.automatic_cleanup.skipped.length > 0 && ` Skipped: ${cleanupStatus.automatic_cleanup.skipped.join('; ')}`}
+          </p>
+        )}
+        {cleanupStatus?.source_available === false ? (
+          <p className="mt-2 text-xs">The source copy is unavailable. Existing exports remain downloadable; preview and re-export are unavailable.</p>
+        ) : (
+          <label className="mt-3 flex items-start gap-2 text-xs">
+            <input
+              type="checkbox"
+              checked={deleteSource}
+              disabled={cleanupStatus?.source_shared}
+              onChange={(event) => setDeleteSource(event.target.checked)}
+            />
+            <span>
+              Also delete AutoClip’s source copy after review. This disables preview and re-export.
+              {cleanupStatus?.source_shared && ' Another job uses this source, so it must be kept.'}
+            </span>
+          </label>
+        )}
+        <button className="btn btn-ghost mt-3" disabled={cleaning || exporting.size > 0} onClick={cleanFiles}>
+          {cleaning ? 'Cleaning…' : 'Clean this job'}
+        </button>
+        {cleanupResult && (
+          <p className="mt-2 text-xs">
+            Removed {formatBytes(cleanupResult.removed_bytes + (cleanupResult.source_bytes ?? 0))}.
+            {cleanupResult.source_message && ` ${cleanupResult.source_message}`}
+            {cleanupResult.skipped.length > 0 && ` Skipped: ${cleanupResult.skipped.join('; ')}`}
+          </p>
+        )}
+      </section>
 
       {clips.length === 0 ? (
         <EmptyState />
@@ -206,7 +271,7 @@ export function Review() {
 
           {/* Player + trim */}
           <section className="space-y-8">
-            {selected && jobId && (
+            {selected && jobId && cleanupStatus?.source_available !== false && (
               <>
                 <ClipPlayer
                   src={api.mediaUrl(jobId)}
@@ -244,6 +309,18 @@ export function Review() {
                     </p>
                   )}
                 </div>
+
+                {selected.description && (
+                  <div>
+                    <p className="eyebrow">YouTube description draft</p>
+                    <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-ink-300">
+                      {selected.description}
+                    </p>
+                    <p className="mt-2 text-xs text-ink-500">
+                      Review the draft against the final clip before publishing.
+                    </p>
+                  </div>
+                )}
 
                 <CaptionEditor
                   words={words}
@@ -300,7 +377,7 @@ export function Review() {
                 <div className="border-t border-ink-800 pt-6">
                   <button
                     onClick={() => exportClip(selected)}
-                    disabled={exporting.has(selected.id)}
+                    disabled={exporting.has(selected.id) || cleaning || cleanupStatus?.source_available === false}
                     className="btn btn-primary w-full"
                   >
                     {exporting.has(selected.id) ? 'Rendering…' : 'Export this clip'}

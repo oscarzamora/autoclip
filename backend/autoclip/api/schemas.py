@@ -75,6 +75,14 @@ class JobCreateIn(BaseModel):
     settings: JobSettingsIn = Field(default_factory=JobSettingsIn)
 
 
+class ManualHighlightsIn(BaseModel):
+    json_text: str = Field(min_length=1, max_length=200_000)
+
+
+class CleanupIn(BaseModel):
+    delete_source: bool = False
+
+
 class JobOut(BaseModel):
     id: str
     source_id: str
@@ -94,7 +102,7 @@ class JobOut(BaseModel):
         return cls(
             id=job.id,
             source_id=job.source_id,
-            status=job.status,
+            status="awaiting_highlights" if job.awaiting_highlights else job.status,
             current_stage=job.current_stage,
             progress=job.progress,
             error=job.error,
@@ -149,6 +157,7 @@ class ClipOut(BaseModel):
     hook: str
     score: int
     reason: str
+    description: str = ""
     status: str
     user_trimmed: bool
     caption_style: str = "bold_pop"

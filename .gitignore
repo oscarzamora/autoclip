@@ -27,8 +27,40 @@ backend/autoclip/static/
 
 # AutoClip runtime artifacts
 .autoclip/
+.clipforge/
+# Also protect the default layout if AUTOCLIP_HOME is the project root.
+/config.json
+/location.json
+/media/
+/work/
+/exports/
 *.db
+*.db-wal
+*.db-shm
+*.sqlite
 *.sqlite3
+transcript.json
+manual-candidates.json
+copilot-candidates.json
+comparison.json
+
+# Local media and generated captions
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+*.m4v
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.opus
+*.srt
+*.vtt
+*.ass
+*.part
 
 # Test media (large binaries stay out of git; see tests/fixtures/README.md)
 tests/fixtures/media/
@@ -48,3 +80,10 @@ desktop.ini
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+cookies.txt
+credentials.json
+token.json
