@@ -29,6 +29,12 @@ Enhancements in this version include:
 
 Paste a YouTube link or drop a file. AutoClip transcribes it, helps select highlights with your choice of tool, reframes the clips, burns in captions, and exports MP4s for review.
 
+AutoClip currently needs speech with word-level timestamps to select clips; it
+does not rank instrumental music. If transcription finds no usable words, the
+job stops before highlight selection. Recognition can miss speech or singing:
+try a larger Whisper model or check the audio track if needed. Detection may
+take time on long recordings.
+
 The fully local provider option needs no uploads or subscription. Cowork and
 hosted provider options have their own account, privacy, and pricing terms.
 
