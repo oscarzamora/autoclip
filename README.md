@@ -7,6 +7,26 @@ reframed short clips for review.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](https://www.python.org/)
 
+## About this fork
+
+This project is a fork of [artbyjazi/autoclip](https://github.com/artbyjazi/autoclip),
+building on its local-first video clipping pipeline. The original project's MIT
+copyright and license are retained.
+
+Enhancements in this version include:
+
+- **Manual AI-assisted highlights:** pause after transcription, share the
+  transcript and prompt with Copilot Cowork or another compatible tool, and
+  paste its JSON response back. Cowork is not a direct API integration.
+- **More choice:** manual selection is the web UI default; automatic selection
+  with Ollama, Anthropic, Gemini, and OpenAI-compatible providers remains available.
+- **YouTube review workflow:** optional description drafts and a
+  [step-by-step Windows guide](README-YOUTUBE.md).
+- **Storage controls:** choose separate source and export folders, clean up
+  temporary files, and optionally remove managed source copies.
+- **Easier setup and review:** Windows launcher, language options, expanded
+  configuration and privacy documentation, and additional tests.
+
 Paste a YouTube link or drop a file. AutoClip transcribes it, helps select highlights with your choice of tool, reframes the clips, burns in captions, and exports MP4s for review.
 
 The fully local provider option needs no uploads or subscription. Cowork and
