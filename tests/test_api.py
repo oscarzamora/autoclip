@@ -459,7 +459,7 @@ class TestCleanup:
         workspace = paths.job_work_dir(job.id)
         (workspace / "captions").mkdir(parents=True)
         (workspace / "captions" / "temp.ass").write_text("temp", encoding="utf-8")
-        os.chmod(workspace / "captions", stat.S_IREAD)
+        os.chmod(workspace / "captions" / "temp.ass", stat.S_IREAD)
         (workspace / "audio.wav").write_bytes(b"temporary")
         (workspace / "transcript.json").write_text("{}", encoding="utf-8")
         return job, source, managed, original, output, workspace, clip
@@ -470,6 +470,8 @@ class TestCleanup:
         job, _, managed, original, output, workspace, _ = finished
         response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
         assert response.status_code == 200
+        assert "captions" in response.json()["removed"]
+        assert not response.json()["skipped"]
         assert not (workspace / "audio.wav").exists()
         assert not (workspace / "captions").exists()
         assert (workspace / "transcript.json").exists()
