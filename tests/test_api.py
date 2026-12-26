@@ -554,6 +554,37 @@ class TestCleanup:
         assert client.get(f"/api/jobs/{job.id}/cleanup").json()["source_available"] is False
         assert client.post("/api/jobs", json={"source_id": job.source_id}).status_code == 409
 
+    def test_cleanup_removes_readonly_caption_file(self, client: TestClient, finished):
+        job, _, _, _, _, workspace, _ = finished
+        caption = workspace / "captions" / "temp.ass"
+        os.chmod(caption, stat.S_IREAD)
+        try:
+            response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+            assert response.status_code == 200
+            assert "captions" in response.json()["removed"]
+            assert response.json()["skipped"] == []
+            assert not caption.exists()
+        finally:
+            if caption.exists():
+                os.chmod(caption, stat.S_IREAD | stat.S_IWRITE)
+
+    def test_inaccessible_scratch_directory_is_skipped(
+        self, client: TestClient, finished, monkeypatch: pytest.MonkeyPatch
+    ):
+        job, _, _, _, _, workspace, _ = finished
+        scandir = os.scandir
+
+        def inaccessible(path):
+            if Path(path) == workspace / "captions":
+                raise PermissionError("cannot scan captions")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", inaccessible)
+        response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+        assert response.status_code == 200
+        assert any("cannot scan captions" in item for item in response.json()["skipped"])
+        assert (workspace / "captions" / "temp.ass").exists()
+
     @pytest.mark.skipif(os.name == "nt", reason="Unix directory permissions are required")
     def test_cleanup_removes_restricted_directories(self, client: TestClient, finished):
         job, _, _, _, _, workspace, _ = finished
