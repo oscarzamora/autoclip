@@ -33,7 +33,7 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install ffmpeg and MediaPipe libraries (Linux)
+      - name: Install ffmpeg and MediaPipe runtime (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg libegl1 libgles2
 
