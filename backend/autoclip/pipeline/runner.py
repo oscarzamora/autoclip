@@ -243,7 +243,9 @@ class PipelineRunner:
 
         if self.workspace.transcript.exists():
             log.info("Reusing existing transcript for job %s.", self.job.id)
+            self._emit(stage, 0.0, "Loading transcript")
             transcript = Transcript.load(self.workspace.transcript)
+            transcribe.require_words(transcript)
             self._finish_stage(stage)
             return transcript
 

@@ -37,7 +37,7 @@ export function JobProgress() {
   const activeIndex = STAGES.findIndex(
     (s) => s.key === (job.current_stage === 'awaiting_highlights' ? 'highlights' : job.current_stage),
   )
-  const percent = Math.round((progress?.overall ?? job.progress) * 100)
+  const percent = Math.round((job.status === 'running' ? (progress?.overall ?? job.progress) : job.progress) * 100)
 
   const cancel = async () => {
     setCancelling(true)
@@ -103,6 +103,11 @@ export function JobProgress() {
 
       {job.error && (
         <div className="mt-8 max-w-3xl">
+          {job.status === 'failed' && (
+            <p className="mb-3 text-sm font-medium text-ink-100">
+              Processing stopped. No further stages will run.
+            </p>
+          )}
           <ErrorNote error={new Error(job.error)} />
           <p className="mt-3 text-xs text-ink-500">
             Retrying resumes from the stage that failed — finished stages are not redone.

@@ -14,6 +14,7 @@ import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from autoclip import app as app_module
@@ -22,6 +23,7 @@ from autoclip.app import create_app
 from autoclip.db import store
 from autoclip.db.models import WAITING_HIGHLIGHTS_STAGE, Clip, Export, Job, Source, new_id
 from autoclip.pipeline.runner import HighlightsPending, PipelineRunner
+from autoclip.pipeline.transcribe import TranscriptionError
 from autoclip.pipeline.transcript import Transcript, Word
 from fastapi.testclient import TestClient
 
@@ -78,6 +80,77 @@ class TestHealthAndSystem:
         # The SPA catch-all must never swallow a mistyped API path — that turns
         # a clear 404 into an HTML page the client can't parse.
         assert client.get("/api/does-not-exist").status_code == 404
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_no_detected_speech_stops_pipeline_and_is_visible(
+    client: TestClient, source: Source, monkeypatch: pytest.MonkeyPatch, cached: bool
+) -> None:
+    job = store.create_job(Job(id=new_id(), source_id=source.id, provider="manual"))
+    runner = PipelineRunner(job, source)
+    runner.workspace.audio.write_bytes(b"already prepared")
+    if cached:
+        Transcript().save(runner.workspace.transcript)
+    monkeypatch.setattr("autoclip.pipeline.runner.prepare.generate_thumbnails", lambda *a: None)
+    monkeypatch.setattr("autoclip.cuda.ensure_cuda_libraries", lambda: None)
+    monkeypatch.setattr("autoclip.pipeline.transcribe.resolve_compute", lambda *a: ("cpu", "int8"))
+
+    class EmptyModel:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def transcribe(self, *args, **kwargs):
+            return iter(()), SimpleNamespace(duration=600.0, language="en")
+
+    monkeypatch.setattr("faster_whisper.WhisperModel", EmptyModel)
+    monkeypatch.setattr(
+        runner,
+        "_load_or_detect_silences",
+        lambda *a: pytest.fail("downstream processing must not run"),
+    )
+    with pytest.raises(TranscriptionError, match="No speech was detected"):
+        asyncio.run(runner.run())
+
+    result = client.get(f"/api/jobs/{job.id}").json()
+    assert result["status"] == "failed"
+    assert result["current_stage"] == "transcribe"
+    assert "Processing stopped" in result["error"]
+    assert "no highlights or clips were produced in this run" in result["error"]
+    assert store.list_clips(job.id) == []
+    assert runner.workspace.transcript.exists() is cached
+    events = client.get(f"/api/jobs/{job.id}/events").text
+    assert '"status":"failed"' in events
+    assert "No speech was detected" in events
+
+
+def test_detected_speech_continues_to_manual_highlights(
+    client: TestClient, source: Source, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = store.create_job(Job(id=new_id(), source_id=source.id, provider="manual"))
+    runner = PipelineRunner(job, source)
+    runner.workspace.audio.write_bytes(b"already prepared")
+    runner.workspace.silences.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr("autoclip.pipeline.runner.prepare.generate_thumbnails", lambda *a: None)
+    monkeypatch.setattr("autoclip.cuda.ensure_cuda_libraries", lambda: None)
+    monkeypatch.setattr("autoclip.pipeline.transcribe.resolve_compute", lambda *a: ("cpu", "int8"))
+
+    class SpeechModel:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def transcribe(self, *args, **kwargs):
+            word = SimpleNamespace(word="Hello", start=0.0, end=0.5)
+            segment = SimpleNamespace(words=[word], text="Hello", start=0.0, end=0.5)
+            return iter([segment]), SimpleNamespace(duration=600.0, language="en")
+
+    monkeypatch.setattr("faster_whisper.WhisperModel", SpeechModel)
+    with pytest.raises(HighlightsPending):
+        asyncio.run(runner.run())
+
+    result = client.get(f"/api/jobs/{job.id}").json()
+    assert result["status"] == "awaiting_highlights"
+    assert result["error"] is None
+    assert Transcript.load(runner.workspace.transcript).words[0].text == "Hello"
 
 
 class TestCaptionStyles:
@@ -480,6 +553,37 @@ class TestCleanup:
         assert original.read_bytes() == b"original"
         assert client.get(f"/api/jobs/{job.id}/cleanup").json()["source_available"] is False
         assert client.post("/api/jobs", json={"source_id": job.source_id}).status_code == 409
+
+    def test_cleanup_removes_readonly_caption_file(self, client: TestClient, finished):
+        job, _, _, _, _, workspace, _ = finished
+        caption = workspace / "captions" / "temp.ass"
+        os.chmod(caption, stat.S_IREAD)
+        try:
+            response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+            assert response.status_code == 200
+            assert "captions" in response.json()["removed"]
+            assert response.json()["skipped"] == []
+            assert not caption.exists()
+        finally:
+            if caption.exists():
+                os.chmod(caption, stat.S_IREAD | stat.S_IWRITE)
+
+    def test_inaccessible_scratch_directory_is_skipped(
+        self, client: TestClient, finished, monkeypatch: pytest.MonkeyPatch
+    ):
+        job, _, _, _, _, workspace, _ = finished
+        scandir = os.scandir
+
+        def inaccessible(path):
+            if Path(path) == workspace / "captions":
+                raise PermissionError("cannot scan captions")
+            return scandir(path)
+
+        monkeypatch.setattr(os, "scandir", inaccessible)
+        response = client.post(f"/api/jobs/{job.id}/cleanup", json={"delete_source": False})
+        assert response.status_code == 200
+        assert any("cannot scan captions" in item for item in response.json()["skipped"])
+        assert (workspace / "captions" / "temp.ass").exists()
 
     @pytest.mark.skipif(os.name == "nt", reason="Unix directory permissions are required")
     def test_cleanup_removes_restricted_directories(self, client: TestClient, finished):

@@ -22,6 +22,16 @@ class TranscriptionError(RuntimeError):
     """Transcription could not be completed."""
 
 
+def require_words(transcript: Transcript) -> None:
+    """Reject transcripts that cannot provide word-timed clip boundaries."""
+    if not transcript.words:
+        raise TranscriptionError(
+            "No speech was detected with usable word-level timing. Processing stopped; "
+            "no highlights or clips were produced in this run. If the audio contains "
+            "speech or singing, try a larger Whisper model or check the audio track."
+        )
+
+
 def resolve_compute(settings: WhisperSettings, gpu: GPUInfo | None = None) -> tuple[str, str]:
     """Return the ``(device, compute_type)`` to run Whisper with.
 
@@ -168,12 +178,7 @@ def transcribe(
         if on_progress and total:
             on_progress(min(1.0, float(segment.end) / total))
 
-    if not transcript.words:
-        raise TranscriptionError(
-            "No speech was detected in this audio. If the file really does contain "
-            "speech, try a larger Whisper model or check that the correct audio track "
-            "was extracted."
-        )
+    require_words(transcript)
 
     if on_progress:
         on_progress(1.0)
